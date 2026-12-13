@@ -332,6 +332,14 @@ OPTIONS = {
         {"secret-key": "secret-key"},
         ("", "two words", "key\n", "非ASCII"),
     ),
+    "--code-root": (
+        [([f"--code-root={ROOT}"], [ROOT])],
+        [["--code-root="], ["--code-root=/no/such/folder"]],
+    ),
+    **{
+        flag: ([([flag, f"--code-root={ROOT}"], True)], [[flag]])
+        for flag in ("--code-graph", "--code-repair", "--code-check")
+    },
     "--allow-idle-sleep": ([(["--allow-idle-sleep"], True)], []),
     "--no-webui": ([(["--no-webui"], True)], []),
     # The flag alone is on; 1, true, 0 and false spell on and off, as

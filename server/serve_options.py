@@ -263,6 +263,13 @@ def parse_loop_adapter(value):
     )
 
 
+def parse_code_root(value):
+    path = Path(value).expanduser().absolute()
+    if not value.strip() or not path.is_dir():
+        raise argparse.ArgumentTypeError("must name an existing folder")
+    return path
+
+
 def parse_chat_template_file(value):
     if not value.strip():
         raise argparse.ArgumentTypeError("must name a Jinja chat template file")
@@ -518,6 +525,7 @@ GROUPS = (
     ("memory", "memory and context"),
     ("cache", "SSD cache"),
     ("api", "API"),
+    ("coding", "coding"),
     ("requests", "requests"),
 )
 
@@ -1208,6 +1216,50 @@ SERVE_OPTIONS = (
         ),
         engine=EngineArgument("--idle-sleep", text=_spelled("allow")),
     ),
+    ServeOption(
+        "--code-root",
+        "coding",
+        dict(
+            action="append",
+            default=[],
+            type=parse_code_root,
+            metavar="DIRECTORY",
+            help="serve coding agents at /code/v1, and let the server read the "
+            "repositories in this folder for the --code options (repeatable)",
+        ),
+    ),
+    ServeOption(
+        "--code-graph",
+        "coding",
+        dict(
+            action="store_true",
+            default=False,
+            help="answer the model's code lookups at /code/v1 from an index in "
+            "memory, without the agent (needs --code-root)",
+        ),
+    ),
+    ServeOption(
+        "--code-repair",
+        "coding",
+        dict(
+            action="store_true",
+            default=False,
+            help="try the model's edits at /code/v1 in memory, fix or return the "
+            "ones that do not fit, and send the agent all of them at once (needs "
+            "--code-root)",
+        ),
+    ),
+    ServeOption(
+        "--code-check",
+        "coding",
+        dict(
+            action="store_true",
+            default=False,
+            help="check the model's edits at /code/v1 with each language's own "
+            "server (Go, TypeScript, Python), have it correct new errors, and "
+            "send the agent all of them at once (needs --code-root)",
+        ),
+    ),
 )
 
 
@@ -1252,6 +1304,9 @@ def check_serve_arguments(parser, args):
         )
     if args.cache_dir is not None and not args.persistent_cache:
         parser.error("--cache-dir needs --persistent-cache")
+    for feature in ("code_graph", "code_repair", "code_check"):
+        if getattr(args, feature) and not args.code_root:
+            parser.error(f"--{feature.replace('_', '-')} needs --code-root")
     if args.recalibrate_ane and args.disable_ane:
         parser.error(
             "--recalibrate-ane needs the Neural Engine --disable-ane turns off"

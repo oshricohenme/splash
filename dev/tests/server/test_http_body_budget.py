@@ -706,6 +706,7 @@ class HttpBodyBudgetTests(unittest.TestCase):
 
 
 class SimpleJob:
+    coding = None
     tool_policy = None
     retained_input = None
     response_format = None

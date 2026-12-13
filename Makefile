@@ -74,7 +74,7 @@ LIB := $(BUILD)/splash.metallib
 HOST_STEP_SOURCE := runtime/metal/kernels/host_step.metal
 HOST_STEP_LIB := $(BUILD)/host-step.metallib
 .PHONY: all clean force-build-identity install \
-	install-environment _install-environment \
+	install-environment _install-environment code-tools \
 	platform-check model-selection preflight
 
 all: $(TARGET)
@@ -83,7 +83,7 @@ all: $(TARGET)
 # model-check) before it downloads any weight. It takes the models' own lock
 # for what it writes; the download holds up no other setup of the
 # environment.
-install: model-selection platform-check install-environment $(TARGET)
+install: model-selection platform-check install-environment code-tools $(TARGET)
 	$(MODEL_INSTALL) prepare
 
 model-selection:
@@ -95,6 +95,10 @@ model-selection:
 		echo "error: LANGUAGE_ONLY is 1 (text only) or 0" >&2; \
 		exit 1;; \
 	esac
+
+# The language servers of --code-check, which the server runs from here.
+code-tools: install-environment
+	@$(PYTHON) dev/tools/code_tools.py $(BUILD)/code-tools
 
 platform-check:
 	@test "$(SYSTEM_NAME)" = Darwin && test "$(SYSTEM_ARCH)" = arm64 || { \

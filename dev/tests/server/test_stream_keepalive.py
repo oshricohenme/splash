@@ -154,7 +154,7 @@ class StreamKeepaliveTests(HarnessTestCase):
             response_model="test-model",
             backend=SimpleNamespace(cancel=mock.Mock()),
         )
-        handler.server = SimpleNamespace(app=app)
+        handler.server = SimpleNamespace(app=app, coding=None)
         job = backend_api.Job(
             request_id=1,
             prompt_tokens=[101, 102],
@@ -263,6 +263,7 @@ class StreamKeepaliveTests(HarnessTestCase):
 
         job = SimpleNamespace(
             public_id="request",
+            coding=None,
             thinking=False,
             tool_policy=policy,
             may_call_tools=True,

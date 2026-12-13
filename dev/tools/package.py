@@ -88,6 +88,20 @@ DIALECT_FILES = (
     "responses.py",
     "scoring.py",
 )
+# The coding address (server/coding).
+CODING_FILES = (
+    "__init__.py",
+    "check.py",
+    "draft.py",
+    "edits.py",
+    "graph.py",
+    "lsp.py",
+    "memory.py",
+    "parse.py",
+    "repository.py",
+    "service.py",
+    "session.py",
+)
 CHAT_ASSET_FILES = (
     "markdown-it-15.0.2.min.js",
     "highlight-11.12.0.min.js",
@@ -101,6 +115,7 @@ SOURCE_FOLDERS = (
     ("install/completions", COMPLETION_FILES),
     ("server", SERVER_FILES),
     ("server/dialects", DIALECT_FILES),
+    ("server/coding", CODING_FILES),
     ("server/chat-assets", CHAT_ASSET_FILES),
 )
 # Splash's license and the notices of the third-party code it ships.
@@ -118,7 +133,7 @@ OPTIONAL_ENGINE_FILES = ("host-step.metallib",)
 SMOKE_IMPORTS = (
     "import sys; sys.path.insert(0, '.'); "
     "import tokenizers, llguidance, numpy, PIL, transformers, huggingface_hub, pypdfium2; "
-    "import server.server, install.launcher"
+    "import server.server, server.coding.service, install.launcher"
 )
 
 

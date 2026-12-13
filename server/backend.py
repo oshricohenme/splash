@@ -240,6 +240,9 @@ class Job:
     # The request's cache_salt hashed to 128 bits; zero without one.
     cache_salt: int = 0
     latency: RequestLatency | None = None
+    # What turns a request to the coding address into several engine jobs, this
+    # one the first (coding.session.Session); None for any other request.
+    coding: object | None = None
 
     @property
     def may_call_tools(self):
