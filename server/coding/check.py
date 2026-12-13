@@ -63,7 +63,7 @@ LANGUAGES = (
         "Go",
         {".go": "go"},
         ("go.mod",),
-        (os.fspath(TOOLS / "gopls"),),
+        (os.fspath(TOOLS / "gopls" / "gopls"),),
         re.compile(r"could not import|no required module provides|is not in std"),
         options={"pullDiagnostics": True},
         # Nothing is fetched. On 1.3 million lines the two limits keep it at
@@ -99,7 +99,7 @@ LANGUAGES = (
         "Python",
         {".py": "python", ".pyi": "python"},
         ("pyproject.toml", "pyrefly.toml", "setup.py"),
-        (os.fspath(TOOLS / "pyrefly"), "lsp"),
+        (os.fspath(TOOLS / "pyrefly" / "pyrefly"), "lsp"),
         re.compile(r"(?:Could not find import of|Cannot find module) `(?!\.)"),
         # Without it a project that does not name Pyrefly gets few checks.
         options={"pyrefly": {"displayTypeErrors": "force-on"}},
@@ -116,7 +116,7 @@ def language_of(path):
 def missing_tool(language):
     """What a language's check lacks on this Mac; None where it can run."""
     if shutil.which(language.command[0]) is None:
-        return "its language server is not installed (make install)"
+        return "its language server is not installed (make code-tools)"
     if language.needs is not None and shutil.which(language.needs) is None:
         return f"{language.needs} is not installed"
     return None

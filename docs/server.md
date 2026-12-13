@@ -256,6 +256,10 @@ paths for `--model-dir`, `--draft-model`, `--mmproj` and `--lora`.
 | `--loop-adapter` | none | A looped Qwen4 adapter's folder, `loop_adapter_mlx.json` and `loop_adapter_mlx.safetensors` as [Looped-Qwen4-35B-A3B](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B) ships them (its `mlx/default_t2` or `mlx/default_t3`), local or as `OWNER/REPO:FOLDER`, fetched at start: the target runs the loop the manifest names, its middle layers two or three times a token. Qwen4-35B-A3B alone; see [loop adapters](models.md#loop-adapters). |
 | `--verify-rows` | `auto` | The rows decode cycles verify: `auto` gives each cycle the step of the most expected accepted tokens per cost, by the costs the Mac measured at a start and what its cycles show a long history adds to them (on a target whose experts stream, the rows whose chance of a token is worth their time by its cycles' cost line, within a step of the expert store's 32 rows), which is faster but makes greedy and seeded outputs vary from run to run; `all` verifies every row of a draft's block a lane, whatever output it has left, so those outputs repeat when a request runs alone with the same cached prefixes and memory to spare, though a repeat the prefix cache serves can differ from its first run (to compare cold runs, give each request a fresh `cache_salt`); on a target whose experts stream, its steps of five lanes or more pass the expert store's 32 rows and load their experts in two rounds. See [drafts](models.md#drafts) and [sampling](api.md#sampling). |
 | `--allow-idle-sleep` | Off | Let the Mac sleep automatically while requests run; by default it stays awake until they finish (the display may still sleep). |
+| `--code-root DIR` | none | Serve [coding agents](#coding-agents) at `/code/v1`, and let the server read the repositories in this folder; repeat it for more folders. |
+| `--code-graph` | Off | Answer the model's code lookups at `/code/v1` from an index in memory; needs `--code-root`. |
+| `--code-repair` | Off | Try the model's edits at `/code/v1` in memory, repair or return the ones that do not fit, and send the agent all of them at once; needs `--code-root`. |
+| `--code-check` | Off | Check the model's edits at `/code/v1` with each language's own server, have it correct new errors, and send the agent all of them at once; needs `--code-root`. |
 
 Sizes (`--max-memory`, `--max-cache-disk`, `--max-cache-disk-writes`,
 `--max-request-size`, `--ple-memory`, `--expert-memory`, `--sparse-kv-memory`) are a whole number of bytes, or one with a `K`, `M` or
@@ -1837,6 +1841,54 @@ variable instead of holding the key: Pi and Hermes read the key from their
 environment, so one started without `splash` needs the variable in its shell.
 A file these launchers rewrite keeps its mode, and one they create is private;
 through a symbolic link they rewrite the file the link names.
+
+## Coding agents
+
+`splash serve --code-root ~/code --code-graph --code-repair --code-check` adds an
+address for coding agents beside `/v1`, which stays as it is. An OpenAI client
+takes the base URL `http://127.0.0.1:8000/code/v1`, and Claude Code and other
+Anthropic clients `http://127.0.0.1:8000/code`. It serves the same model with the
+same generation routes. Each option works alone, so that what each one brings can
+be measured.
+
+At that address the server answers some of the model's tool calls itself, in
+hidden steps of the same request, at one priority above it:
+
+- **`--code-graph`** gives the model one more tool, `code_lookup`: where a name is
+  defined, where it is used, what a file defines, and names that hold a text. The
+  index covers Go, TypeScript, JavaScript and Python files that git does not
+  ignore, up to 1 MB each, and is brought up to date before each lookup. Uses are
+  found by name.
+- **`--code-repair`** makes the model's edits in memory first. An edit whose old
+  text differs from the file only in copied line numbers, trailing spaces or an
+  even shift of the indentation is repaired; for any other that does not fit, the
+  model is told why and writes it again.
+- **`--code-check`** asks the language's own server for errors the edits bring
+  that the files did not have, and the model corrects them: gopls for Go,
+  TypeScript 7 for TypeScript and JavaScript, and Pyrefly for Python, one Python
+  file at a time.
+
+With `--code-repair` or `--code-check` edits collect in memory. When the model
+calls another tool or ends its turn, the server writes all of them as one batch,
+by the edit tools the agent itself brought; the agent makes the changes, with its
+own permissions and undo. What the model wrote after them, a closing message or
+another call, follows once the agent reports the edits, without the model running
+again. The server never writes to a repository, and reads no source file outside
+the folders of `--code-root`.
+
+Nothing here holds an edit back for good: after two corrections in a row, a check
+of more than 3 seconds, or a failure, the edits go to the agent as they are.
+
+`make install` brings the language servers, and `make code-tools` alone brings
+them again. gopls is built by the Go on this Mac, without which Go files pass
+unchecked. At most two run at once, each with up to 2 GB; they start when a
+repository is first seen, and edits pass unchecked until they are ready. On a Go
+project of 1.3 million lines that took a minute the first time. They stop after 10
+idle minutes, and when macOS runs out of memory. `/status` counts what was done
+and what passed unchecked ([coding](api.md#status-readiness-and-metrics)).
+
+Edits an agent makes through shell commands are not seen. Requests with a
+`response_format` are served as at `/v1`.
 
 ## Upgrading from earlier versions
 

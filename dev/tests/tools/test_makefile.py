@@ -161,6 +161,7 @@ class MakefileTests(unittest.TestCase):
                 language_only = "--language-only " if text_only else ""
                 self.assertEqual(
                     (directory / "python.log").read_text(),
+                    "dev/tools/code_tools.py build/code-tools\n"
                     f"install/models.py --model owner/repo {language_only}prepare\n",
                 )
         result = self.make("model-selection", "MODEL=owner/repo", "LANGUAGE_ONLY=yes")
@@ -182,6 +183,7 @@ class MakefileTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 (directory / "python.log").read_text(),
+                "dev/tools/code_tools.py build/code-tools\n"
                 "install/models.py --model owner/repo prepare\n",
             )
             self.assertFalse(

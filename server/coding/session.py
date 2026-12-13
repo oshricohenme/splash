@@ -191,7 +191,8 @@ class Session:
                 others.append(call)
                 continue
             try:
-                self.draft.take((name, arguments), edits)
+                repaired = self.draft.take((name, arguments), edits)
+                self.coding.count("repairs", repaired)
             except Unread as error:
                 self.coding.count_unchecked(str(error))
                 others.append(call)

@@ -136,10 +136,10 @@ class CodingFrontend:
     def status(self):
         with self._lock:
             counts, unchecked = dict(self._counts), dict(self._unchecked)
-        names = ("hidden_steps", "lookups", "corrections", "batches", "batch_edits")
+        names = ("hidden_steps", "lookups", "repairs", "corrections", "batches")
+        names += ("batch_edits", "replies_without_model")
         return {
             **{name: counts.get(name, 0) for name in names},
-            "replies_without_model": counts.get("replies_without_model", 0),
             "options": self._options,
             "unchecked_edits": unchecked,
             "memory": self.memory.stats(),

@@ -4,7 +4,7 @@ the agent is sent all of it at once."""
 import dataclasses
 from dataclasses import dataclass
 
-from .edits import EditError, Write, apply
+from .edits import EditError, Replace, Write, apply
 from .parse import MAX_FILE_BYTES
 
 
@@ -51,9 +51,10 @@ class Draft:
         return bool(self.calls)
 
     def take(self, call, edits):
-        """Make the edits of one call, all or none. Raises EditError where one
-        does not fit and Unread where a file is not the server's to read."""
-        staged = {}
+        """Make the edits of one call, all or none, and say how many had to be
+        repaired. Raises EditError where one does not fit and Unread where a
+        file is not the server's to read."""
+        staged, repaired = {}, 0
         for edit in edits:
             path = self.roots.resolve(self.repository, edit.path)
             if path is None:
@@ -63,11 +64,15 @@ class Draft:
                 text = read_text(path)
                 file = File(edit.path, text, text)
             after = apply(edit, file.after, self.repair)
+            # It fitted although the file does not hold its old text.
+            if isinstance(edit, Replace) and edit.old not in (file.after or ""):
+                repaired += 1
             staged[path] = dataclasses.replace(
                 file, after=after, edits=(*file.edits, edit)
             )
         self.files.update(staged)
         self.calls.append(call)
+        return repaired
 
     def texts(self):
         """The draft's files in the repository, by their names in it."""
