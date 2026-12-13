@@ -1890,7 +1890,8 @@ and what passed unchecked ([coding](api.md#status-readiness-and-metrics)).
 The language servers run in a macOS sandbox: without the network, without writing to
 the repository and, but for gopls, which needs `go`, without running any program a
 repository names. They read installed packages outside the folders of `--code-root`,
-as an editor does.
+as an editor does. Go's cache (`GOCACHE`) must lie outside the repository, as it does
+by default.
 
 Edits an agent makes through shell commands are not seen, and those with a relative
 path pass unchecked unless the agent names its working directory. Requests with a

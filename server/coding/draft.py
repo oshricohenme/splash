@@ -44,6 +44,17 @@ def read_file(path):
         raise Unread("not a text file") from error
 
 
+def _made(edit, text, windows, repair):
+    """The text after an edit, and whether its line ends are Windows ones: the
+    model may write those itself. Raises EditError and Unread."""
+    after = apply(edit, text, repair)
+    if after is None or "\r\n" not in after:
+        return after, windows
+    if not windows and (text is not None or after.count("\r\n") != after.count("\n")):
+        raise Unread("mixed line ends")
+    return after.replace("\r\n", "\n"), True
+
+
 def read_text(path):
     return read_file(path)[0]
 
@@ -96,12 +107,12 @@ class Draft:
             if file is None:
                 text, windows = read_file(path)
                 file = File(edit.path, text, text, windows=windows)
-            after = apply(edit, file.after, self.repair)
+            after, windows = _made(edit, file.after, file.windows, self.repair)
             # It fitted although the file does not hold its old text.
             if isinstance(edit, Replace) and edit.old not in (file.after or ""):
                 repaired += 1
             staged[path] = dataclasses.replace(
-                file, after=after, edits=(*file.edits, edit)
+                file, after=after, edits=(*file.edits, edit), windows=windows
             )
         self.files.update(staged)
         self.calls.append(call)
@@ -138,7 +149,7 @@ class Draft:
                 raise EditError(f"{file.name} changed on disk.")
             after = found
             for edit in file.edits:
-                after = apply(edit, after, self.repair)
+                after, windows = _made(edit, after, windows, self.repair)
             self.files[path] = dataclasses.replace(
                 file, before=found, after=after, windows=windows
             )

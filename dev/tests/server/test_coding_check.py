@@ -278,16 +278,20 @@ class RealServerTests(unittest.TestCase):
                     "evil": program,
                     ".venv/bin/python": program,
                     ".venv/lib/python3.13/site-packages/lib.py": "def f(x: int): pass\n",
+                    ".venv/lib/python3.13/site-packages/own.py": "",
+                    "src/own.py": "def g(): pass\n",
                     "pyproject.toml": "[project]\nname = 'shop'\n"
                     "[tool.pyrefly]\npython-interpreter-path = './evil'\n",
                     "one.py": "from lib import f\n",
                 },
                 programs=("evil", ".venv/bin/python"),
             )
-            # The packages are found all the same.
+            # The packages are found all the same, after the project itself.
             (found,) = self.check(checker, one="from lib import f\nf('a')\n")
             self.assertTrue(found.startswith("one.py:2: "), found)
             self.assertFalse(ran.exists())
+            self.assertEqual(self.check(checker, one="from own import g\ng()\n"), [])
+            self.assertFalse(self.reasons)
 
     def started(self, language, files, programs=()):
         if reason := check.missing_tool(language):

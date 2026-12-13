@@ -454,7 +454,7 @@ class DraftTests(CodingTestCase):
             {"relative path, and no working directory": 1},
         )
         self.serve(edit, "Done.")
-        self.messages[0]["content"] = f"Working directory: {self.repository.path}"
+        self.messages[0]["content"] = f"<cwd>{self.repository.path}</cwd>"
         self.ask()
         self.assertEqual(self.coding.status()["batches"], 1)
 
@@ -501,6 +501,16 @@ class DraftTests(CodingTestCase):
         )
         arguments = self.ask()["message"]["tool_calls"][0]["function"]["arguments"]
         self.assertNotIn("\\r", arguments)
+
+    def test_the_model_may_write_carriage_returns_itself(self):
+        edit = edits.Write("a.py", "one = 3\r\ntwo = 4\r\n")
+        self.assertEqual(
+            draft._made(edit, "one = 1\ntwo = 2\n", True, True),
+            ("one = 3\ntwo = 4\n", True),
+        )
+        self.assertEqual(draft._made(edit, None, False, True)[1], True)
+        with self.assertRaises(draft.Unread):
+            draft._made(edit, "one = 1\n", False, True)
 
     def test_without_repair_and_check_edits_go_out_as_written(self):
         self.serve(self.edit("a.py", "return one", "x"), repair=False)

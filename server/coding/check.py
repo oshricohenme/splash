@@ -77,8 +77,11 @@ class Language:
 def _python_options(repository, folder):
     """Pyrefly's options: without the first a project that does not name
     Pyrefly gets few checks. It may not ask the project's Python where its
-    packages are, so it is told."""
-    packages = [
+    packages are, so it is told, after the project's own folders: a copy of
+    the project among the packages is an older one."""
+    own = dict.fromkeys((folder / "src", folder, repository / "src", repository))
+    packages = [os.fspath(path) for path in own if path.is_dir()]
+    packages += [
         os.fspath(path)
         for place in dict.fromkeys((folder, repository))
         for name in (".venv", "venv")

@@ -27,8 +27,10 @@ GIT_ENVIRONMENT = {
 }
 
 
-# Whose words tell where the agent works: not a file's or a program's.
-_SPEAKERS = ("system", "developer", "user")
+# Whose words tell where the agent works: not a file's, a program's or, but for
+# the tag agents use, a user's.
+_AGENTS = ("system", "developer")
+_FOLDER_TAG = re.compile(r"<cwd>([^\n<]*)</cwd>")
 
 
 class RepositoryError(Exception):
@@ -124,16 +126,25 @@ class Roots:
 
     def working_folder(self, messages):
         """The folder that relative paths start from, where the agent names
-        one and only one; None where that is not certain."""
+        one and only one; None where that is not certain, as with a mention
+        that is no folder inside the roots."""
         found = set()
         for message in messages:
-            if isinstance(message, dict) and message.get("role") in _SPEAKERS:
-                for text in _texts(message):
-                    for match in _WORKING_FOLDER.finditer(text):
-                        path = self.resolve(None, match[1].strip().rstrip("."))
-                        if path is not None and path.is_dir():
-                            found.add(path)
+            role = message.get("role") if isinstance(message, dict) else None
+            if role not in (*_AGENTS, "user"):
+                continue
+            pattern = _WORKING_FOLDER if role in _AGENTS else _FOLDER_TAG
+            for text in _texts(message):
+                for match in pattern.finditer(text):
+                    found.add(self._folder(match[1].strip().rstrip(".")))
         return found.pop() if len(found) == 1 else None
+
+    def _folder(self, name):
+        path = self.resolve(None, name)
+        try:
+            return path if path is not None and path.is_dir() else None
+        except (OSError, ValueError):
+            return None
 
     def repository(self, messages):
         """The repository of the latest path in the conversation that lies in

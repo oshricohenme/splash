@@ -294,11 +294,17 @@ class RootsTests(unittest.TestCase):
             folder(f"<env>\n  Working directory: {path}/app\n"), path / "app"
         )
         self.assertEqual(folder(f"<cwd>{path}</cwd>", f"cwd: {path}"), path)
-        # Not certain: none, two, a file's words, or one outside the roots.
+        self.assertEqual(folder(f"<cwd>{path}</cwd>", role="user"), path)
+        # Not certain: none, two, a file's or a user's words, or one that is
+        # no folder inside the roots.
         self.assertIsNone(folder(f"Look at {path}."))
         self.assertIsNone(folder(f"cwd: {path}", f"cwd: {path}/app"))
         self.assertIsNone(folder(f"cwd: {path}", role="tool"))
-        self.assertIsNone(folder("Working directory: /usr"))
+        self.assertIsNone(folder(f"The log says: cwd: {path}", role="user"))
+        for other in ("/usr", f"{path}/app, and {'so on ' * 80}", f"{path}/none"):
+            with self.subTest(other=other[:40]):
+                self.assertIsNone(folder(f"Working directory: {other}"))
+                self.assertIsNone(folder(f"cwd: {path}", f"Working directory: {other}"))
 
     def test_nothing_outside_the_roots_resolves(self):
         shop = self.repository.path

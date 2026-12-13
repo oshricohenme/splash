@@ -23,7 +23,7 @@ _SHOWN_LINES = 20
 # One file's change in more calls than this goes out whole or as the model
 # wrote it.
 _MAX_REPLACEMENTS = 40
-_DIFF_SECONDS = 5
+_DIFF_SECONDS = 2
 _DIFFERENCE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
@@ -232,7 +232,8 @@ def _closest(text, old):
     start, best = None, 0
     for index in range(len(lines)):
         same = sum(
-            bool(a) and a == b for a, b in zip(sought, stripped[index:], strict=False)
+            bool(a) and a == b
+            for a, b in zip(sought, stripped[index : index + len(sought)], strict=False)
         )
         if same > best:
             start, best = index, same

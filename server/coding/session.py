@@ -106,7 +106,7 @@ class Session:
                 step, starts = self._next_step(), {}
             except _Ended:
                 return self._unfinished()
-            except OSError:
+            except (ConnectionError, TimeoutError):
                 # The agent left.
                 raise
             except Exception as error:
@@ -275,7 +275,7 @@ class Session:
         graph = self.coding.graphs.get(self.repository)
         try:
             return self._wait_for(graph.lookup, kind, query, self.draft.texts())
-        except APIError:
+        except (APIError, ConnectionError):
             raise
         except Exception as error:
             log_unexpected(error)
@@ -291,7 +291,7 @@ class Session:
         }
         try:
             return self._wait_for(checker.check, self.repository, files)
-        except APIError:
+        except (APIError, ConnectionError):
             raise
         except Exception as error:
             log_unexpected(error)
@@ -351,7 +351,7 @@ class Session:
                 windows={file.name for file in files if file.windows},
             )
         except (EditError, Unread):
-            self.coding.count_unchecked("changed on disk")
+            self.coding.count_unchecked("batch could not be written")
         except Exception as error:
             log_unexpected(error)
         if written is None:
