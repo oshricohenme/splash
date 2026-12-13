@@ -1,6 +1,6 @@
 # Coding endpoint: design
 
-Status: waiting for approval. Nothing here is built yet.
+Status: approved on 13 December 2026.
 
 ## Why
 
@@ -11,8 +11,8 @@ again. With several agents on one Mac, each trip can wait many seconds.
 
 This adds a coding address to Splash. The server answers code lookups and checks
 edits itself, inside the same request, and sends the agent the finished result.
-It works like React's virtual DOM: changes are tried on a copy in memory, and
-only the final version comes out.
+It works like React's virtual DOM: changes collect in a draft in memory, are
+checked there, and come out as one batch.
 
 ## Goals
 
@@ -37,13 +37,16 @@ only the final version comes out.
 - An agent gets stuck or loses an edit because of a check. When anything here
   fails or runs out of time, the model's own call goes through unchanged.
 - The normal `/v1` address changes in any way.
-- The server writes to a repository. Only the agent writes files.
+- The server writes to a repository. Only the agent writes files, so its
+  permission prompts and undo keep working.
 
 ## Decided by the owner
 
 - A public fork, with `incoai/splash` as its upstream.
 - The graph lives inside Splash, in its own memory. No MCP.
 - Language servers check syntax and types in memory, before files are written.
+- Changes collect in memory and go to the agent as one batch, which Splash writes
+  itself, without the model.
 - Everything is off by default and switched on when the server starts.
 - The tools come with the fork. User-chosen downloads come later.
 - A separate coding address is fine if it is OpenAI compatible.
@@ -93,12 +96,11 @@ one loaded model. No field beyond the standard ones is ever required.
    agent must also run during lookups and checks: today Splash does both only
    while it waits for the model.
 4. The server looks at the held calls:
-   - **Lookups only:** it answers them and the model continues.
-   - **An edit that can't be applied or adds errors:** it tells the model what is
-     wrong, and the model continues. None of that reply's calls reach the agent;
-     the model is told to send again those it still needs.
-   - **Anything else:** the calls go to the agent. Lookups made beside them are
-     answered at the start of the next turn.
+   - **Lookups** are answered from the graph, which includes the draft.
+   - **Edits** go into the draft, and the model is told that they did, or what is
+     wrong. It then writes only the fix, not the whole edit again.
+   - If those were the only calls, the model continues.
+   - **Any other call**, or a reply without calls, releases the draft (below).
 
 Each time the model continues is a **hidden step**. It runs as a new engine
 request with the conversation so far, so it reuses the saved state, at one
@@ -106,23 +108,47 @@ priority level above the original (at most the highest). All steps share the
 request's deadline and its output limit. If the agent disconnects, the current
 step is cancelled.
 
-Limits per request: 8 lookup steps, after which lookups answer "limit reached,
-continue without"; and 2 correction steps, after which the edit goes through as
-the model wrote it.
+Limits per request: 8 lookup steps in a row, after which lookups answer "limit
+reached, continue without"; 2 correction steps in a row, after which the draft is
+released as it is; and 32 hidden steps in all, after which it is released too.
 
 If a hidden step can't finish:
 
-- **After a held-back edit**, when the step fails, or is cut off by a limit: the
-  calls of the reply that was held back go to the agent as the model wrote them.
-- **After a held-back edit**, when the model ends normally without a call: it
-  changed its mind. The agent gets its text, and the edit is dropped.
-- **After a lookup**: the request ends as it would today, with `length` at a
+- **With edits in the draft:** the draft is released as it is, so no edit is lost.
+- **With an empty draft:** the request ends as it would today, with `length` at a
   limit and Splash's own error for a deadline or an engine failure. The agent
   never receives a `code_lookup` call.
 
 Usage counts every token written, hidden steps included, as it does for
 reasoning. `prompt_tokens` is the first step's. Splash's log line for the request
 shows its hidden steps, whichever API format was used.
+
+### The draft
+
+The draft is the edited files' new text, held for one request. It is released when
+the model calls a tool of the agent's that isn't an edit, ends its reply, or
+reaches a limit.
+
+On release the server compares each file's draft with the file on disk and writes
+the edit calls itself. No tokens are generated for this. It uses the edit tools
+the agent sent with the request:
+
+- with a patch tool, one patch that holds every change;
+- otherwise one reply with an edit call for each changed region, or a whole-file
+  call for a new file. Each old text is extended until it matches one place. The
+  agent applies these one by one, so one can fail while others succeed.
+
+If a file changed on disk since the draft read it, the model's edits are applied
+again to the new text. Where one no longer fits, the model's own calls are sent.
+The same happens if the agent's tools can't express a change.
+
+When the model called another tool, such as one that runs tests, the edits go
+first and alone. Once the agent reports them, the server sends the waiting call
+without running the model, or, if an edit failed, lets the model continue with
+that result.
+
+Without `--code-repair` and `--code-check` there is no draft, and edits go to the
+agent as the model wrote them.
 
 ### Remembering hidden steps
 
@@ -200,8 +226,8 @@ match. Patches are checked but not repaired.
 
 ### Code check (`--code-check`)
 
-Edits are applied in order to a copy of the file in memory, and the language
-server checks that copy. Language servers are separate programs by design, so
+The language server checks every file in the draft together, so a change that
+spans several files is judged as a whole. Language servers are separate programs by design, so
 Splash starts them itself and talks to them directly through pipes.
 
 | Language | Program | Licence |
@@ -210,10 +236,11 @@ Splash starts them itself and talks to them directly through pipes.
 | TypeScript, JavaScript | TypeScript 7 | Apache-2.0 |
 | Python | Pyrefly | MIT |
 
-- Only **new errors** in the edited files count. Errors already there, warnings
+- Files are checked after each reply with edits. Only **new errors** in the edited
+  files count. Errors already there, warnings
   and missing dependencies don't.
-- The model gets at most 10 errors, and is told to send the same edit again if
-  another change will fix them. The same edit sent twice goes through.
+- The model gets at most 10 errors and may go on with other files first if a later
+  change will fix them.
 - A check may take 3 seconds. After that the edit goes through unchecked.
 - A language server starts when its repository is first seen. Edits pass
   unchecked until it is ready.
@@ -236,13 +263,13 @@ If repair is off, an edit whose old text doesn't match passes unchecked.
 | `--code-check` | off | Checks edits before they are sent |
 
 A feature without `--code-root` is refused at start. `/status` gains a `coding`
-part: lookups, repairs, checks, errors caught, edits passed unchecked and why,
-hidden steps, and the memory of the graph and each language server.
+part: lookups, repairs, checks, errors caught, batches and the edits in them,
+edits passed unchecked and why, hidden steps, and the memory of the graph and each language server.
 
 ## Where the code goes
 
 A new package, `server/coding`, holds everything: finding the repository, the
-graph, edits, checks and hidden steps. Splash's own files get small hooks only:
+graph, edits, the draft, checks and hidden steps. Splash's own files get small hooks only:
 
 - `server/server.py`: the routes, and the loop around `collect()`.
 - `server/frontend.py`: the swap before the prompt is built. It also has to pass
@@ -269,7 +296,7 @@ tests and ours pass.
 
 1. The address, held calls, hidden steps and their store, with no features on.
 2. The graph.
-3. Edit repair.
+3. Edit repair and the draft.
 4. Measure the three language servers on large repositories. The check goes ahead
    for a language only if it answers within 3 seconds and stays under 2 GB.
 5. The code check.
@@ -282,6 +309,8 @@ tests and ours pass.
 - The official OpenAI client works against `/code/v1`, for Chat Completions and
   Responses, streamed and not.
 - An edit with a planted type error reaches the agent corrected, in one request.
+- Edits to three files, made in three steps, reach the agent as one batch, and the
+  files it writes equal the draft.
 - After a hidden step, the next turn reuses the saved state past that step.
 - A failed or stopped language server never fails a request.
 - A file outside `--code-root` is never read by the server, through links either:
