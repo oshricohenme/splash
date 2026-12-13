@@ -1873,8 +1873,8 @@ calls another tool or ends its turn, the server writes all of them as one batch,
 by the edit tools the agent itself brought; the agent makes the changes, with its
 own permissions and undo. What the model wrote after them, a closing message or
 another call, follows once the agent reports the edits, without the model running
-again. The server never writes to a repository, and reads no source file outside
-the folders of `--code-root`.
+again. The server never writes to a repository, and itself reads no source file outside
+the folders of `--code-root`, through links either.
 
 Nothing here holds an edit back for good: after two corrections in a row, a check
 of more than 3 seconds, or a failure, the edits go to the agent as they are.
@@ -1887,7 +1887,13 @@ project of 1.3 million lines that took a minute the first time. They stop after 
 idle minutes, and when macOS runs out of memory. `/status` counts what was done
 and what passed unchecked ([coding](api.md#status-readiness-and-metrics)).
 
-Edits an agent makes through shell commands are not seen. Requests with a
+The language servers run in a macOS sandbox: without the network, without writing to
+the repository and, but for gopls, which needs `go`, without running any program a
+repository names. They read installed packages outside the folders of `--code-root`,
+as an editor does.
+
+Edits an agent makes through shell commands are not seen, and those with a relative
+path pass unchecked unless the agent names its working directory. Requests with a
 `response_format` are served as at `/v1`.
 
 ## Upgrading from earlier versions

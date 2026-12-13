@@ -1,7 +1,9 @@
 """The code check, with a scripted language server and with the real ones."""
 
 import dataclasses
+import os
 import re
+import signal
 import sys
 import tempfile
 import textwrap
@@ -86,9 +88,13 @@ class CheckerTests(unittest.TestCase):
             missing=re.compile("Cannot find module"),
             alone=False,
         )
-        patch = mock.patch.object(check, "LANGUAGES", (self.language,))
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (
+            mock.patch.object(check, "LANGUAGES", (self.language,)),
+            # What the Mac has left does not decide these.
+            mock.patch.object(check, "memory_pressure", return_value=1),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
         self.repository = Repository(self, {"a.py": "a = 1\n", "b.py": "b = 1\n"})
         self.reasons = Counter()
         self.checker = self.started(
@@ -229,7 +235,13 @@ class CheckerTests(unittest.TestCase):
     def test_memory_is_measured(self):
         self.ready()
         wait_until(self, lambda: self.checker.stats()["running"][0]["bytes"] > 1 << 20)
-        self.assertIn(check.memory_pressure(), (1, 2, 4))
+
+    def test_a_server_that_ended_can_be_stopped(self):
+        self.ready()
+        (project,) = self.checker._projects.values()
+        os.kill(project.server.process.pid, signal.SIGKILL)
+        project.stop()
+        self.assertFalse(project.server.alive)
 
 
 GO = {
@@ -253,11 +265,37 @@ PYTHON = {
 class RealServerTests(unittest.TestCase):
     """What the pinned servers say, where `make install` brought them."""
 
-    def started(self, language, files):
+    def test_memory_pressure_is_read(self):
+        self.assertIn(check.memory_pressure(), (1, 2, 4))
+
+    def test_a_projects_settings_run_no_program(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ran = Path(folder) / "ran"
+            program = f"#!/bin/sh\ntouch '{ran}'\n"
+            checker = self.started(
+                check.LANGUAGES[2],
+                {
+                    "evil": program,
+                    ".venv/bin/python": program,
+                    ".venv/lib/python3.13/site-packages/lib.py": "def f(x: int): pass\n",
+                    "pyproject.toml": "[project]\nname = 'shop'\n"
+                    "[tool.pyrefly]\npython-interpreter-path = './evil'\n",
+                    "one.py": "from lib import f\n",
+                },
+                programs=("evil", ".venv/bin/python"),
+            )
+            # The packages are found all the same.
+            (found,) = self.check(checker, one="from lib import f\nf('a')\n")
+            self.assertTrue(found.startswith("one.py:2: "), found)
+            self.assertFalse(ran.exists())
+
+    def started(self, language, files, programs=()):
         if reason := check.missing_tool(language):
             self.skipTest(reason)
         self.files, self.reasons = files, Counter()
         self.repository = Repository(self, files)
+        for name in programs:
+            (self.repository.path / name).chmod(0o755)
         checker = Checker(lambda reason: self.reasons.update([reason]))
         self.addCleanup(checker.close)
         checker.warm(self.repository.path)

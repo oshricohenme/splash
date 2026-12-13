@@ -2,7 +2,10 @@
 memory, and written back as calls that make the same change."""
 
 import difflib
+import itertools
 import re
+import subprocess
+import tempfile
 from dataclasses import dataclass, field
 
 _PATH = ("file_path", "filePath", "path", "filename")
@@ -12,11 +15,16 @@ _EVERY = ("replace_all", "replaceAll")
 _CONTENT = ("content", "contents", "file_text")
 _PATCH = ("input", "patch", "patchText", "patch_text")
 # A line copied with the number a read tool showed before it.
-_NUMBERED = re.compile(r"[ \t]*\d+(?:\t|→|\||: ?)")
+_NUMBERED = re.compile(r"[ \t]*(\d+)(?:(\t|→|\|)|(:) ?)")
 # Unchanged lines between two changes that go into one call all the same.
 _NEAR_LINES = 3
 _PATCH_CONTEXT = 3
 _SHOWN_LINES = 20
+# One file's change in more calls than this goes out whole or as the model
+# wrote it.
+_MAX_REPLACEMENTS = 40
+_DIFF_SECONDS = 5
+_DIFFERENCE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
 class EditError(Exception):
@@ -93,10 +101,13 @@ def _replaced(edit, text, repair):
             "you mean."
         )
     if repair:
-        bare_old, bare_new = _without_numbers(old, new)
-        if bare_old != old and text.count(bare_old) == 1:
-            return text.replace(bare_old, bare_new)
-        if (fitted := _fitted(text, bare_old, bare_new)) is not None:
+        bare_old, bare_new, number = _without_numbers(old, new)
+        if bare_old == bare_new:
+            raise EditError("The old and the new text are the same.")
+        if number is not None and text.count(bare_old) == 1:
+            if text.count("\n", 0, text.find(bare_old)) + 1 == number:
+                return text.replace(bare_old, bare_new)
+        elif (fitted := _fitted(text, bare_old, bare_new, number)) is not None:
             return fitted
     raise EditError(f"The text to replace is not in {edit.path}.{_closest(text, old)}")
 
@@ -110,18 +121,35 @@ def _lines_of(text, old):
 
 
 def _without_numbers(old, new):
-    """The texts without line numbers, where every line of `old` has one."""
+    """The texts without line numbers, and the number of the first line of
+    `old`, where all its lines are numbered and count up by one. A new text
+    that is numbered in part, or otherwise, is ambiguous: the edit is left as
+    it is, with None for the number."""
 
-    def numbered(text):
-        lines = [line for line in text.split("\n") if line.strip()]
-        return bool(lines) and all(_NUMBERED.match(line) for line in lines)
+    def numbers(text):
+        """What each line's number gives for the first line, with the sign
+        after it; None for a line without."""
+        return {
+            None
+            if (found := _NUMBERED.match(line)) is None
+            else (int(found[1]) - index, found[2] or found[3])
+            for index, line in enumerate(text.split("\n"))
+            if line.strip()
+        }
 
     def bare(text):
         return "\n".join(_NUMBERED.sub("", line, count=1) for line in text.split("\n"))
 
-    if not numbered(old):
-        return old, new
-    return bare(old), bare(new) if numbered(new) else new
+    first = numbers(old)
+    if len(first) != 1 or None in first:
+        return old, new, None
+    copied = numbers(new)
+    ((number, sign),) = first
+    if copied == first:
+        return bare(old), bare(new), number
+    if all(found is None or found[1] != sign for found in copied):
+        return bare(old), new, number
+    return old, new, None
 
 
 def _lead(line):
@@ -164,10 +192,11 @@ def _shift(old, found):
     return None
 
 
-def _fitted(text, old, new):
+def _fitted(text, old, new, number=None):
     """`text` with `new` for the one place whose lines are those of `old` but
     for trailing spaces and an even shift of the indentation; None where
-    there is no such place or more than one."""
+    there is no such place, more than one, or one that is not at the line
+    `number`."""
     if old.endswith("\n") and new.endswith("\n"):
         old, new = old[:-1], new[:-1]
     sought, lines = old.split("\n"), text.split("\n")
@@ -184,6 +213,8 @@ def _fitted(text, old, new):
     if len(places) != 1:
         return None
     start, shift = places[0]
+    if number is not None and start + 1 != number:
+        return None
     shifted = [shift(line) if line.strip() else line for line in new.split("\n")]
     if None in shifted:
         return None
@@ -206,7 +237,12 @@ def _closest(text, old):
         if same > best:
             start, best = index, same
     if start is None:
-        near = difflib.get_close_matches(sought[0], set(stripped), 1, 0.6)
+        if len(sought[0]) > 500:
+            return ""
+        short = {line for line in stripped if len(line) <= 1000}
+        if len(short) > 20000:
+            return ""
+        near = difflib.get_close_matches(sought[0], short, 1, 0.6)
         if not near:
             return ""
         start = stripped.index(near[0])
@@ -402,9 +438,15 @@ class EditTools:
 
     def read(self, name, arguments):
         """The edits a call of the tool `name` makes; None where it is no
-        edit, or one this does not read."""
+        edit, or one this does not read: an argument it does not know, such as
+        one to append or only to try, can change what the call does."""
         tool = self._tools.get(name)
         if tool is None or not isinstance(arguments, dict):
+            return None
+        known = {tool.keys.get("path"), *tool.keys.values()}
+        if tool.kind == "edits":
+            known = {tool.keys["path"], "edits"}
+        if not known.issuperset(arguments):
             return None
         if tool.kind == "patch":
             text = arguments.get(tool.keys["patch"])
@@ -424,36 +466,48 @@ class EditTools:
             new = item.get(tool.keys["new"]) if isinstance(item, dict) else None
             if not isinstance(old, str) or not isinstance(new, str):
                 return None
-            edits.append(Replace(path, old, new, item.get(tool.keys["every"]) is True))
+            if tool.kind == "edits" and not set(tool.keys.values()).issuperset(item):
+                return None
+            every = item.get(tool.keys["every"])
+            if every not in (None, True, False):
+                return None
+            edits.append(Replace(path, old, new, every is True))
         return edits
 
-    def calls(self, changes):
+    def calls(self, changes, *, everywhere=None, windows=frozenset()):
         """The calls, as (tool name, arguments), that make `changes`, each a
         path and the file's text before and after, None where it does not
-        exist; None where the agent's tools cannot make them."""
+        exist; None where the agent's tools cannot make them. `everywhere`
+        has, by path, the one edit that makes a file's change in every place,
+        and `windows` the files with Windows line ends."""
         if (tool := self._of("patch")) is not None:
             text = write_patch(changes)
             if text is not None:
                 return [(tool.name, {tool.keys["patch"]: text})]
         calls = []
         for path, before, after in changes:
-            written = self._change(path, before, after)
+            edit = (everywhere or {}).get(path)
+            replace = self._of("replace")
+            if edit is not None and replace is not None and replace.keys["every"]:
+                keys = replace.keys
+                texts = {keys["old"]: edit.old, keys["new"]: edit.new}
+                arguments = {keys["path"]: path, **texts, keys["every"]: True}
+                calls.append((replace.name, arguments))
+                continue
+            written = self._change(path, before, after, path in windows)
             if written is None:
                 return None
             calls += written
         return calls
 
-    def _change(self, path, before, after):
+    def _change(self, path, before, after, windows):
         if after is None:
             return None
-        write = self._of("write")
-        whole = (
-            None
-            if write is None
-            else [
-                (write.name, {write.keys["path"]: path, write.keys["content"]: after})
-            ]
-        )
+        whole = None
+        if (write := self._of("write")) is not None:
+            content = after.replace("\n", "\r\n") if windows else after
+            keys = write.keys
+            whole = [(write.name, {keys["path"]: path, keys["content"]: content})]
         if before is None or not before:
             return whole
         pairs = replacements(before, after)
@@ -474,29 +528,42 @@ class EditTools:
         return whole
 
 
+def _differences(old, new):
+    """The spans of lines that differ, as (start, end) in each, by `diff`:
+    it stays fast on texts that take difflib minutes."""
+    numbers = {}
+
+    def listed(lines):
+        # A number for each line, so that only whole lines compare.
+        found = (numbers.setdefault(line, len(numbers)) for line in lines)
+        return "".join(f"{number}\n" for number in found).encode()
+
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(listed(old))
+        file.flush()
+        try:
+            done = subprocess.run(
+                ["/usr/bin/diff", "-U0", file.name, "-"],
+                input=listed(new),
+                capture_output=True,
+                timeout=_DIFF_SECONDS,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise EditError("The change could not be compared.") from error
+    if done.returncode > 1:
+        raise EditError("The change could not be compared.")
+    for found in _DIFFERENCE.finditer(done.stdout):
+        a, b, c, d = (1 if n is None else int(n) for n in found.groups())
+        # An empty span is named by the line before it.
+        a, c = a - (b > 0), c - (d > 0)
+        yield a, a + b, c, c + d
+
+
 def _changes(before, after):
     """The spans of lines that differ, near ones joined: [start, end) in
     `before` and in `after`."""
-    head = 0
-    while head < min(len(before), len(after)) and before[head] == after[head]:
-        head += 1
-    tail = 0
-    while (
-        tail < min(len(before), len(after)) - head
-        and before[-1 - tail] == after[-1 - tail]
-    ):
-        tail += 1
-    matcher = difflib.SequenceMatcher(
-        None,
-        before[head : len(before) - tail],
-        after[head : len(after) - tail],
-        autojunk=False,
-    )
     spans = []
-    for kind, a, b, c, d in matcher.get_opcodes():
-        if kind == "equal":
-            continue
-        a, b, c, d = a + head, b + head, c + head, d + head
+    for a, b, c, d in _differences(before, after):
         if spans and a - spans[-1][1] <= _NEAR_LINES:
             spans[-1][1], spans[-1][3] = b, d
         else:
@@ -511,10 +578,13 @@ def replacements(before, after):
     old_lines = before.splitlines(keepends=True)
     new_lines = after.splitlines(keepends=True)
     current, pairs = before, []
-    for start, end, new_start, new_end in _changes(old_lines, new_lines):
+    spans = _changes(old_lines, new_lines)
+    if len(spans) > _MAX_REPLACEMENTS:
+        return None
+    for start, end, new_start, new_end in spans:
         # Above this change the text is already the new one.
         above, below = new_start, end
-        while True:
+        for more in itertools.count():
             old = "".join((*new_lines[above:new_start], *old_lines[start:below]))
             new = "".join((*new_lines[above:new_end], *old_lines[end:below]))
             if old.endswith("\n") and new.endswith("\n"):
@@ -525,7 +595,7 @@ def replacements(before, after):
                 if old and current.count(old) == 1:
                     break
                 return None
-            above, below = max(0, above - 1), min(len(old_lines), below + 1)
+            above, below = max(0, above - 2**more), min(len(old_lines), below + 2**more)
         current = current.replace(old, new)
         pairs.append((old, new))
     return pairs if current == after else None

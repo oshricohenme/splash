@@ -5,8 +5,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from server.coding import graph, parse
+from server.coding import graph, parse, repository
 from server.coding.repository import Roots
 
 GO = """package shop
@@ -170,6 +171,53 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(self.graph.stats()["files"], graph._WORKER_FILES + 9)
         self.assertIn("many/f7.py:1", self.graph.lookup("definition", "made_7"))
 
+    def test_links_lead_nowhere(self):
+        outside = self.repository.root / "outside"
+        outside.mkdir()
+        (outside / "secret.py").write_text("SECRET_KEY = 'hunter2'\n")
+        self.repository.write("linked/secret.py", "def inside(): pass\n")
+        git = ["git", "-C", self.repository.path]
+        subprocess.run([*git, "add", "."], check=True)
+        # A tracked folder that becomes a link, and a tracked link.
+        (self.repository.path / "linked/secret.py").unlink()
+        (self.repository.path / "linked").rmdir()
+        (self.repository.path / "linked").symlink_to(outside)
+        (self.repository.path / "link.py").symlink_to(outside / "secret.py")
+        # A path out of the repository in a crafted index.
+        listed = b"../outside/secret.py\0till.py\0link.py\0linked/secret.py\0"
+        done = subprocess.CompletedProcess([], 0, stdout=listed)
+        self.assertNotIn("hunter2", self.graph.lookup("definition", "SECRET_KEY"))
+        with mock.patch.object(repository.subprocess, "run", return_value=done):
+            names = repository.scan(self.repository.path, parse.language_of)
+        self.assertEqual(list(names), ["till.py"])
+
+    def test_a_repositorys_settings_run_no_program(self):
+        ran = self.repository.root / "ran"
+        program = self.repository.root / "program"
+        program.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        program.chmod(0o755)
+        for name, value in (
+            ("core.fsmonitor", program),
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", self.repository.root / "nowhere"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.uploadpack", program),
+        ):
+            subprocess.run(
+                ["git", "-C", self.repository.path, "config", name, str(value)],
+                check=True,
+            )
+        self.graph.lookup("search", "till")
+        # What a partial clone lacks is not fetched.
+        lacking = subprocess.run(
+            ["git", "-C", self.repository.path, "cat-file", "-e", "1" * 40],
+            env={**os.environ, **repository.GIT_ENVIRONMENT},
+            capture_output=True,
+        )
+        self.assertNotEqual(lacking.returncode, 0)
+        self.assertFalse(ran.exists())
+
     def test_a_folder_git_cannot_list_says_so(self):
         broken = graph.Graph(self.repository.root)
         self.assertIn("Use your other tools", broken.lookup("search", "x"))
@@ -225,6 +273,32 @@ class RootsTests(unittest.TestCase):
         ):
             with self.subTest(messages=messages):
                 self.assertEqual(self.roots.repository(messages), expected)
+
+    def test_text_that_is_no_path_is_passed_over(self):
+        root = self.repository.path
+        for tail in ("x" * 300, "a" + chr(0) + "b", chr(0xD800)):
+            with self.subTest(tail=ascii(tail[-5:])):
+                messages = [{"role": "user", "content": f"{root}/{tail}"}]
+                self.roots.repository(messages)
+                self.assertIsNone(self.roots.resolve(root, tail + chr(0)))
+
+    def test_the_working_folder_is_the_one_the_agent_names(self):
+        (self.repository.path / "app").mkdir()
+        path = self.repository.path
+
+        def folder(*texts, role="system"):
+            messages = [{"role": role, "content": text} for text in texts]
+            return self.roots.working_folder(messages)
+
+        self.assertEqual(
+            folder(f"<env>\n  Working directory: {path}/app\n"), path / "app"
+        )
+        self.assertEqual(folder(f"<cwd>{path}</cwd>", f"cwd: {path}"), path)
+        # Not certain: none, two, a file's words, or one outside the roots.
+        self.assertIsNone(folder(f"Look at {path}."))
+        self.assertIsNone(folder(f"cwd: {path}", f"cwd: {path}/app"))
+        self.assertIsNone(folder(f"cwd: {path}", role="tool"))
+        self.assertIsNone(folder("Working directory: /usr"))
 
     def test_nothing_outside_the_roots_resolves(self):
         shop = self.repository.path

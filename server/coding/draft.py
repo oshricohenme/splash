@@ -1,7 +1,10 @@
 """The draft: the new text of the files one reply edits, held in memory until
 the agent is sent all of it at once."""
 
+import contextlib
 import dataclasses
+import os
+import stat
 from dataclasses import dataclass
 
 from .edits import EditError, Replace, Write, apply
@@ -12,22 +15,37 @@ class Unread(Exception):
     """Why an edit passes to the agent as the model wrote it."""
 
 
-def read_text(path):
+def _open(path, flags):
+    # A pipe would block until somebody writes to it.
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
+def read_file(path):
     """A file's text with its line ends as newlines, as agents show it to the
-    model; None for a file that does not exist. Raises Unread."""
+    model, and whether they are Windows ones; None for a file that does not
+    exist. Raises Unread."""
     try:
-        with open(path, "rb") as stream:
+        with open(path, "rb", opener=_open) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise Unread("not a regular file")
             data = stream.read(MAX_FILE_BYTES + 1)
     except FileNotFoundError:
-        return None
-    except OSError as error:
+        return None, False
+    except (OSError, ValueError) as error:
         raise Unread("unreadable file") from error
     if len(data) > MAX_FILE_BYTES:
         raise Unread("large file")
+    windows = data.count(b"\r\n")
+    if windows and windows != data.count(b"\n"):
+        raise Unread("mixed line ends")
     try:
-        return data.decode().replace("\r\n", "\n")
+        return data.decode().replace("\r\n", "\n"), bool(windows)
     except UnicodeDecodeError as error:
         raise Unread("not a text file") from error
+
+
+def read_text(path):
+    return read_file(path)[0]
 
 
 @dataclass(frozen=True)
@@ -37,11 +55,23 @@ class File:
     before: str | None
     after: str | None
     edits: tuple = ()
+    windows: bool = False
+
+    @property
+    def everywhere(self):
+        """The one edit that changes every place of a text, which says more
+        in one call than a call for each place; None for any other change."""
+        if len(self.edits) == 1 and isinstance(edit := self.edits[0], Replace):
+            if edit.every and edit.old and edit.old in (self.before or ""):
+                return edit
+        return None
 
 
 class Draft:
-    def __init__(self, roots, repository, repair):
+    def __init__(self, roots, repository, folder, repair):
         self.roots, self.repository, self.repair = roots, repository, repair
+        # Where relative paths start; None where the agent does not say.
+        self.folder = folder
         self.files = {}
         # The model's own calls, (name, arguments), which are sent where the
         # server cannot write the batch.
@@ -56,13 +86,16 @@ class Draft:
         file is not the server's to read."""
         staged, repaired = {}, 0
         for edit in edits:
-            path = self.roots.resolve(self.repository, edit.path)
+            if self.folder is None and not os.path.isabs(edit.path):
+                raise Unread("relative path, and no working directory")
+            path = self.roots.resolve(self.folder, edit.path)
             if path is None:
                 raise Unread("outside the code roots")
+            path = self._known(path, staged)
             file = staged.get(path) or self.files.get(path)
             if file is None:
-                text = read_text(path)
-                file = File(edit.path, text, text)
+                text, windows = read_file(path)
+                file = File(edit.path, text, text, windows=windows)
             after = apply(edit, file.after, self.repair)
             # It fitted although the file does not hold its old text.
             if isinstance(edit, Replace) and edit.old not in (file.after or ""):
@@ -74,6 +107,16 @@ class Draft:
         self.calls.append(call)
         return repaired
 
+    def _known(self, path, staged):
+        """The path the draft has the same file under: on most Macs one file
+        has its name in any letter case."""
+        for known in (*staged, *self.files):
+            if known != path and str(known).lower() == str(path).lower():
+                with contextlib.suppress(OSError):
+                    if os.path.samefile(known, path):
+                        return known
+        return path
+
     def texts(self):
         """The draft's files in the repository, by their names in it."""
         return {
@@ -83,12 +126,12 @@ class Draft:
         }
 
     def settle(self):
-        """The changes to make to the files as they are on disk now, each a
-        name and the text before and after. Edits to a file that changed are
+        """The files to change, as they are on disk now and as they become.
+        Edits to a file that changed are
         made again on its new text. Raises EditError or Unread where they no
         longer fit: a whole new text would undo the other change."""
         for path, file in self.files.items():
-            found = read_text(path)
+            found, windows = read_file(path)
             if found == file.before:
                 continue
             if any(isinstance(edit, Write) for edit in file.edits):
@@ -96,9 +139,7 @@ class Draft:
             after = found
             for edit in file.edits:
                 after = apply(edit, after, self.repair)
-            self.files[path] = dataclasses.replace(file, before=found, after=after)
-        return [
-            (file.name, file.before, file.after)
-            for file in self.files.values()
-            if file.before != file.after
-        ]
+            self.files[path] = dataclasses.replace(
+                file, before=found, after=after, windows=windows
+            )
+        return [file for file in self.files.values() if file.before != file.after]

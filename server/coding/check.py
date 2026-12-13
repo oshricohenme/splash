@@ -14,7 +14,21 @@ from pathlib import Path
 
 from ..diagnostics import log_unexpected
 from .lsp import LanguageServer, ServerError
-from .repository import RepositoryError, scan
+from .repository import GIT_ENVIRONMENT, RepositoryError, scan
+
+# What a server may not do, whatever a repository's own settings ask of it:
+# reach the network, write to the repository, read without end, or, but for
+# Go's, which asks `go` about packages, run a program.
+_SANDBOX = """(version 1)
+(allow default)
+(deny network*)
+(deny file-write* (subpath (param "REPOSITORY")))
+(deny file-read-data (literal "/dev/zero") (literal "/dev/random")
+  (literal "/dev/urandom"))
+"""
+_NO_PROGRAMS = """(deny process-exec*)
+(allow process-exec* (literal (param "PROGRAM")))
+"""
 
 TOOLS = Path(__file__).parents[2] / "build" / "code-tools"
 MAX_SECONDS = 3.0
@@ -45,7 +59,9 @@ class Language:
     # An error that says a dependency is not installed: the file cannot be
     # judged then.
     missing: re.Pattern
-    options: dict | None = None
+    # What it is started with, or a function of the repository and the project
+    # folder that says.
+    options: object = None
     environment: dict = field(default_factory=dict)
     # Set while the server first reads a project, where reading it all at once
     # would take more memory than it may.
@@ -56,6 +72,19 @@ class Language:
     # are judged against what the disk holds, so a draft of several files is
     # not for it.
     alone: bool = False
+
+
+def _python_options(repository, folder):
+    """Pyrefly's options: without the first a project that does not name
+    Pyrefly gets few checks. It may not ask the project's Python where its
+    packages are, so it is told."""
+    packages = [
+        os.fspath(path)
+        for place in dict.fromkeys((folder, repository))
+        for name in (".venv", "venv")
+        for path in sorted(place.glob(f"{name}/lib/python3*/site-packages"))
+    ]
+    return {"pyrefly": {"displayTypeErrors": "force-on", "extraPaths": packages}}
 
 
 LANGUAGES = (
@@ -101,8 +130,7 @@ LANGUAGES = (
         ("pyproject.toml", "pyrefly.toml", "setup.py"),
         (os.fspath(TOOLS / "pyrefly" / "pyrefly"), "lsp"),
         re.compile(r"(?:Could not find import of|Cannot find module) `(?!\.)"),
-        # Without it a project that does not name Pyrefly gets few checks.
-        options={"pyrefly": {"displayTypeErrors": "force-on"}},
+        options=_python_options,
         alone=True,
     ),
 )
@@ -171,23 +199,37 @@ class _Project:
         # files had before an edit, by path and text.
         self.marks, self.before = {}, {}
 
-    def _scan(self):
+    def _scan(self, seconds=_START_SECONDS):
         return scan(
             self.repository,
             lambda name: (
                 language_of(name) is self.language
                 or os.path.basename(name) in (*self.language.markers, "go.sum")
             ),
+            seconds,
         )
 
     def _launch(self, **environment):
         language = self.language
+        options = language.options
+        if callable(options):
+            options = options(self.repository, self.folder)
+        program = shutil.which(language.command[0]) or language.command[0]
+        rules = _SANDBOX if language.needs else _SANDBOX + _NO_PROGRAMS
         server = LanguageServer(
-            language.command,
+            (
+                "/usr/bin/sandbox-exec",
+                f"-DREPOSITORY={self.repository}",
+                f"-DPROGRAM={os.path.realpath(program)}",
+                "-p",
+                rules,
+                program,
+                *language.command[1:],
+            ),
             self.folder,
-            options=language.options,
-            settings=language.options,
-            env={**language.environment, **environment},
+            options=options,
+            settings=options,
+            env={**GIT_ENVIRONMENT, **language.environment, **environment},
         )
         self.server = server
         if self.stopped:
@@ -241,9 +283,9 @@ class _Project:
     def _language_id(self, path):
         return self.language.suffixes[os.path.splitext(path)[1].lower()]
 
-    def _tell_changes(self):
+    def _tell_changes(self, deadline):
         """The server watches no files itself."""
-        marks = self._scan()
+        marks = self._scan(max(0.001, deadline - time.monotonic()))
         known, self.marks = self.marks, marks
         changes = [
             (self.repository / name, 1 if name not in known else 2)
@@ -259,7 +301,7 @@ class _Project:
     def new_errors(self, files, deadline):
         """The errors the texts after bring that the texts before lack, for
         each file that can be judged: {path: [(line, message)]}."""
-        self._tell_changes()
+        self._tell_changes(deadline)
         before = {path: old for path, (old, _) in files.items() if old is not None}
         unknown = any((path, old) not in self.before for path, old in before.items())
         if unknown:
@@ -388,7 +430,11 @@ class Checker:
             stopped = [self._projects.pop(key, None) for key in keys]
         for project in stopped:
             if project is not None:
-                project.stop()
+                try:
+                    project.stop()
+                except Exception as error:
+                    # The others are stopped all the same.
+                    log_unexpected(error)
 
     def _watch(self):
         """Stop servers that are idle or take too much memory, and all of them
@@ -396,30 +442,34 @@ class Checker:
         while not self._closed.wait(_WATCH_SECONDS):
             with self._lock:
                 projects = dict(self._projects)
-            if not projects:
-                continue
-            if memory_pressure() >= 4:
-                self._stop(projects)
-                continue
-            for key, project in projects.items():
-                if (server := project.server) is None or not server.alive:
-                    if project.ready:
-                        self._stop([key])
+            try:
+                if projects and memory_pressure() >= 4:
+                    self._stop(projects)
                     continue
-                asked = project.asked
-                if asked is not None and time.monotonic() - asked > 2 * MAX_SECONDS:
-                    # It no longer reads what it is sent.
-                    self._stop([key])
-                    continue
-                project.bytes = footprint(server.process.pid)
-                if time.monotonic() - project.used > IDLE_SECONDS:
-                    self._stop([key])
-                elif project.ready and project.bytes > MAX_SERVER_BYTES:
-                    # It starts anew with the next edit.
-                    self._stop([key])
-                elif not project.ready and project.bytes > _WARM_STOP_BYTES:
-                    # It goes on with the rest of its project (_Project._warm).
-                    server.stop()
+                for key, project in projects.items():
+                    self._look_at(key, project)
+            except Exception as error:
+                log_unexpected(error)
+
+    def _look_at(self, key, project):
+        if (server := project.server) is None or not server.alive:
+            if project.ready:
+                self._stop([key])
+            return
+        asked = project.asked
+        if asked is not None and time.monotonic() - asked > 2 * MAX_SECONDS:
+            # It no longer reads what it is sent.
+            self._stop([key])
+            return
+        project.bytes = footprint(server.process.pid)
+        if time.monotonic() - project.used > IDLE_SECONDS:
+            self._stop([key])
+        elif project.ready and project.bytes > MAX_SERVER_BYTES:
+            # It starts anew with the next edit.
+            self._stop([key])
+        elif not project.ready and project.bytes > _WARM_STOP_BYTES:
+            # It goes on with the rest of its project (_Project._warm).
+            server.stop()
 
     def check(self, repository, files):
         """The new errors of an edit, a line each: `files` gives each path its

@@ -84,7 +84,8 @@ class LanguageServer:
     def stop(self):
         try:
             os.killpg(self.process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # It ended: macOS refuses the signal until it has been waited for.
             pass
         self.process.wait()
         # Who still wrote to it has failed by now; _read closes the other end.

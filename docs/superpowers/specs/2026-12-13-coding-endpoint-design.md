@@ -138,6 +138,14 @@ the agent sent with the request:
   call for a new file. Each old text is extended until it matches one place. The
   agent applies these one by one, so one can fail while others succeed.
 
+One replacement of every match in a file stays one call. A change in more than 40
+places goes out as the whole file, or as the model wrote it where the agent has no
+tool for that.
+
+A call with an argument the server doesn't know, such as one to append, is not read
+as an edit. Edits the model writes after another call in the same reply stay after
+it, unchecked.
+
 If a file changed on disk since the draft read it, the model's edits are applied
 again to the new text. Where one no longer fits, the model's own calls are sent.
 The same happens if the agent's tools can't express a change.
@@ -176,8 +184,9 @@ restart. Without an entry the agent's version is used: slower once, never wrong.
 more than once. The server takes the latest absolute path in the conversation
 that is inside an allowed folder, and goes up to the nearest `.git`. Agents state
 their working directory in their first message, so this needs nothing from them.
-Relative paths in edits are read from that repository. With no match, lookups
-say that no repository was found, and edits pass unchecked.
+Relative paths in edits are read from the working directory the agent names; where
+it names none, or several, those edits pass unchecked. With no match, lookups say
+that no repository was found.
 
 Links are resolved first. The server itself reads no source file outside the
 allowed folders: a lookup that names one is refused, and an edit to one passes
@@ -223,6 +232,7 @@ line numbers, ignore trailing spaces and line endings, and shift the indentation
 evenly, with the new text shifted the same way. A fix is used only if it matches
 exactly one place. The agent then receives the call with the file's exact text.
 
+Line numbers are taken off only where they are the file's own at that place.
 Otherwise the model is told, with the closest lines or the line numbers of every
 match. Patches are checked but not repaired.
 
@@ -251,7 +261,10 @@ Splash starts them itself and talks to them directly through pipes.
   minute; otherwise its edits pass unchecked. Each stops after 10 idle minutes.
   None starts while macOS reports memory pressure, and all stop when it is
   critical.
-- They get no network access for packages (`GOPROXY=off`, `GOTOOLCHAIN=local`).
+- Each runs in a macOS sandbox, as a repository's own settings can name programs to
+  run: no network, no writing to the repository and, but for gopls, which needs
+  `go`, no other program. Git runs none for the server either. Pyrefly is told where
+  a `.venv` or `venv` keeps its packages, as it may not ask the project's Python.
 - Pyrefly judges each file against the others on disk, not against their drafts,
   so a draft that changes several Python files passes unchecked.
 
@@ -261,7 +274,7 @@ a file:
 
 | | Ready after | One check | Most memory |
 |---|---|---|---|
-| gopls 0.25.0, first time | 65 s | 0.1 to 0.9 s | 1.7 GB getting ready, 1.8 GB after |
+| gopls 0.25.0, first time | 70 s | 0.1 to 2 s | 1.7 GB getting ready, 1.8 GB after |
 | TypeScript 7.0.2 | 0.6 s | 0.1 to 0.2 s | 0.4 GB |
 | Pyrefly 1.5.3 (small files only) | 0.9 s | up to 0.2 s | 0.06 GB |
 
@@ -284,7 +297,8 @@ If repair is off, an edit whose old text doesn't match passes unchecked.
 
 A feature without `--code-root` is refused at start. `/status` gains a `coding`
 part: lookups, repairs, checks, errors caught, batches and the edits in them,
-edits passed unchecked and why, hidden steps, and the memory of the graph and each language server.
+edits passed unchecked and why, hidden steps, the size of each graph and the memory of
+each language server.
 
 ## Where the code goes
 

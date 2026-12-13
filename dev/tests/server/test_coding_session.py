@@ -1,6 +1,8 @@
 """The coding address, /code/v1: hidden steps, the draft and the batch."""
 
+import gc
 import json
+import os
 import threading
 import time
 import unittest
@@ -19,7 +21,7 @@ from dev.tests.server_fixtures import (
     responses_body,
 )
 from server import protocol as wire
-from server.coding import draft, edits, session
+from server.coding import draft, edits, memory, session
 from server.coding.service import CodingFrontend
 
 CHAT, RESPONSES, MESSAGES = (
@@ -364,6 +366,7 @@ class DraftTests(CodingTestCase):
     def test_copied_line_numbers_are_taken_off(self):
         self.serve(self.edit("a.py", "2\t    return 1", "2\t    return 10"), "Done.")
         self.report(self.ask())
+        self.assertEqual(self.coding.status()["repairs"], 1)
         self.assertEqual(
             (self.repository.path / "a.py").read_text(), "def one():\n    return 10\n"
         )
@@ -387,6 +390,7 @@ class DraftTests(CodingTestCase):
             call("apply_patch", input=patch.format("b.py", 2)),
             "Done.",
         )
+        self.messages[0]["content"] = f"<cwd>{self.repository.path}</cwd>"
         choice = self.ask(tools=PATCHER)
         self.assertEqual(self.names(choice), ["apply_patch"])
         arguments = json.loads(
@@ -441,9 +445,47 @@ class DraftTests(CodingTestCase):
         )
         self.assertIn("2\\t", made["arguments"])
 
+    def test_a_relative_path_needs_a_working_folder(self):
+        edit = call("Edit", file_path="a.py", old_string="return 1", new_string="x")
+        self.serve(edit, "Done.")
+        self.ask()
+        self.assertEqual(
+            self.coding.status()["unchecked_edits"],
+            {"relative path, and no working directory": 1},
+        )
+        self.serve(edit, "Done.")
+        self.messages[0]["content"] = f"Working directory: {self.repository.path}"
+        self.ask()
+        self.assertEqual(self.coding.status()["batches"], 1)
+
+    def test_an_edit_after_a_command_stays_after_it(self):
+        self.serve(
+            call("Bash", command="git checkout a.py")
+            + self.edit("a.py", "return 1", "return 10")
+        )
+        self.assertEqual(self.names(self.ask()), ["Bash", "Edit"])
+
+    def test_a_pipe_does_not_block(self):
+        os.mkfifo(self.repository.path / "pipe.py")
+        self.serve(self.edit("pipe.py", "a", "b"))
+        self.assertEqual(self.names(self.ask()), ["Edit"])
+
+    def test_one_file_under_two_names_is_one(self):
+        if not (self.repository.path / "A.PY").exists():
+            self.skipTest("names differ by their letter case here")
+        self.serve(
+            self.edit("a.py", "return 1", "return 10"),
+            self.edit("A.PY", "return 10", "return 100"),
+            "Done.",
+        )
+        choice = self.ask()
+        self.assertEqual(self.names(choice), ["Edit"])
+        self.report(choice)
+        self.assertIn("return 100", (self.repository.path / "a.py").read_text())
+
     def test_edits_outside_the_roots_pass_unread(self):
         self.serve(call("Edit", file_path="/etc/hosts", old_string="a", new_string="b"))
-        with mock.patch.object(draft, "read_text", side_effect=AssertionError):
+        with mock.patch.object(draft, "read_file", side_effect=AssertionError):
             choice = self.ask()
         self.assertEqual(self.names(choice), ["Edit"])
         self.assertEqual(
@@ -687,6 +729,37 @@ class MemoryTests(CodingTestCase):
             [message["role"] for message in self.prompt()],
             ["user", "assistant", "user"],
         )
+
+    def test_a_users_picture_comes_before_the_waiting_command(self):
+        edit = self.edit("a.py", "return 1", "return 10")
+        picture = {"type": "image_url", "image_url": {"url": "data:,"}}
+        only = memory._only_reminders
+        self.assertFalse(only({"role": "user", "content": [picture]}))
+        self.assertTrue(only({"role": "user", "content": " \n"}))
+        self.serve(edit + call("Bash", command="deploy"), "I see.")
+        self.report(self.ask())
+        reminders = "<system-reminder>Be brief.</system-reminder>\n" * 50
+        self.messages.append({"role": "user", "content": reminders + "Stop."})
+        began = time.monotonic()
+        self.assertEqual(self.ask()["message"]["content"], "I see.")
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_input_is_given_back_with_the_answer(self):
+        self.serve("Hi.")
+        self.messages[0]["content"] += " x" * 20000
+        gc.collect()
+        gc.disable()
+        self.addCleanup(gc.enable)
+        self.ask()
+        # The fake engine keeps what it was asked.
+        self.runtime.requests.clear()
+        for kept in vars(self.runtime).values():
+            if isinstance(kept, (list, dict)):
+                kept.clear()
+        deadline = time.monotonic() + 5
+        while self.served.server.request_bodies.stats()["active"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
 
     def test_another_cache_salt_shares_nothing(self):
         self.serve(lookup("search", "one"), "It is there.", "Yes.")

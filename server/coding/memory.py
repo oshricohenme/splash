@@ -11,8 +11,7 @@ from ..lru import LRUCache
 from .draft import Unread, read_text
 
 BUDGET_BYTES = 64 * 1024 * 1024
-# What agents add after tool results on their own, which no user wrote.
-_REMINDERS = re.compile(r"(?:\s*<system-reminder>.*?</system-reminder>)*\s*", re.DOTALL)
+_SPACES = re.compile(r"\s*")
 
 
 @dataclass
@@ -77,6 +76,23 @@ def text_of(message):
         for part in content
         if isinstance(part, dict) and isinstance(part.get("text"), str)
     )
+
+
+def _only_reminders(message):
+    """Whether a user's message holds only what agents add after tool results
+    on their own, which no user wrote."""
+    content = message.get("content")
+    if isinstance(content, list) and not all(
+        isinstance(part, dict) and isinstance(part.get("text"), str) for part in content
+    ):
+        return False
+    text, at = text_of(message), 0
+    while (at := _SPACES.match(text, at).end()) < len(text):
+        end = text.find("</system-reminder>", at)
+        if end < 0 or not text.startswith("<system-reminder>", at):
+            return False
+        at = end + len("</system-reminder>")
+    return True
 
 
 def _call_ids(message):
@@ -184,7 +200,7 @@ class Memory:
         last = all(
             isinstance(message, dict)
             and message.get("role") == "user"
-            and _REMINDERS.fullmatch(text_of(message))
+            and _only_reminders(message)
             for message in rest
         )
         if not last and record.settled is not None:

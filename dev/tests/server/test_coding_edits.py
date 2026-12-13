@@ -1,6 +1,7 @@
 """Edits read from agents' calls, applied in memory and written as calls."""
 
 import random
+import time
 import unittest
 
 from server.coding import edits
@@ -140,6 +141,22 @@ class ReadingTests(unittest.TestCase):
         self.assertFalse(EditTools([comment, strange]))
         self.assertFalse(EditTools(None))
 
+    def test_an_argument_it_does_not_know_is_not_dropped(self):
+        appending = tool("write_file", ["path", "content"], path=TEXT, content=TEXT)
+        listed = LISTED[0]["function"]["parameters"]["properties"]["edits"]
+        trying = tool("edit_file", ["path", "edits"], path=TEXT, edits=listed)
+        tools = EditTools([*CLAUDE, appending, trying])
+        pair = {"old_text": "a", "new_text": "b"}
+        replacing = {"file_path": "a", "old_string": "b", "new_string": "c"}
+        for name, arguments in (
+            ("write_file", {"path": "a", "content": "b", "mode": "append"}),
+            ("edit_file", {"path": "a", "edits": [pair], "dryRun": True}),
+            ("edit_file", {"path": "a", "edits": [{**pair, "count": 2}]}),
+            ("Edit", {**replacing, "replace_all": "yes"}),
+        ):
+            with self.subTest(name=name, arguments=arguments):
+                self.assertIsNone(tools.read(name, arguments))
+
 
 class ApplyingTests(unittest.TestCase):
     def test_an_exact_match(self):
@@ -198,6 +215,23 @@ class ApplyingTests(unittest.TestCase):
             with self.assertRaises(EditError):
                 edits.apply(edit, text)
 
+    def test_line_numbers_must_be_the_files_own(self):
+        codes = "CODES = {\n    200: 'OK',\n    404: 'Lost',\n}\n"
+        for old, new in (
+            # Keys, not line numbers: the change is in what would be taken off.
+            ("404: 'OK',", "405: 'OK',"),
+            # They would name another line.
+            ("    404: 'OK',", "    404: 'Not Found',"),
+            # Some new lines have one: which are copied is not certain.
+            ("2\t    200: 'OK',", "2\t    200: 'OK',\n    201: 'Made',"),
+        ):
+            with self.subTest(old=old, new=new), self.assertRaises(EditError):
+                edits.apply(Replace("a", old, new), codes)
+        self.assertEqual(
+            edits.apply(Replace("a", "2\t    200: 'OK',", "    200: 'Fine',"), codes),
+            codes.replace("OK", "Fine"),
+        )
+
     def test_a_patch(self):
         patch = (
             "*** Begin Patch\n*** Update File: a\n@@ func two() int {\n"
@@ -243,6 +277,27 @@ class WritingTests(unittest.TestCase):
     def test_a_rewritten_file_goes_whole(self):
         (call,) = EditTools(CLAUDE).calls([("a", FILE, "package other\n")])
         self.assertEqual(call[0], "Write")
+
+    def test_a_change_in_many_places(self):
+        before = '{"a": 1,\n"b": 2},\n\n\n\n\n' * 2000
+        after = before.replace('"a": 1', '"a": 3')
+        tools = EditTools(CLAUDE)
+        began = time.monotonic()
+        # Not two thousand calls, and not after minutes.
+        self.assertEqual([c[0] for c in tools.calls([("f", before, after)])], ["Write"])
+        self.assertIsNone(EditTools(CLAUDE[:1]).calls([("f", before, after)]))
+        self.assertLess(time.monotonic() - began, 5)
+        edit = Replace("f", '"a": 1', '"a": 3', every=True)
+        ((name, arguments),) = tools.calls(
+            [("f", before, after)], everywhere={"f": edit}
+        )
+        self.assertEqual((name, arguments["replace_all"]), ("Edit", True))
+
+    def test_a_whole_file_keeps_its_line_ends(self):
+        ((name, arguments),) = EditTools(CLAUDE).calls(
+            [("f", "a\nb\n", "c\nd\n")], windows={"f"}
+        )
+        self.assertEqual((name, arguments["content"]), ("Write", "c\r\nd\r\n"))
 
     def test_random_changes_survive_the_round_trip(self):
         # Few different lines, so that most texts stand in many places.

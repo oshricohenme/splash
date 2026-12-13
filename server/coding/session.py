@@ -66,7 +66,8 @@ class Session:
         self.visible, self.ready = visible, ready
         self.tools, self.lookups = tools, lookups
         self.repository = coding.roots.repository(visible)
-        self.draft = Draft(coding.roots, self.repository, coding.repair)
+        folder = coding.roots.working_folder(visible)
+        self.draft = Draft(coding.roots, self.repository, folder, coding.repair)
         # The messages of the hidden steps.
         self.hidden = []
         self.steps = self.lookup_steps = self.corrections = 0
@@ -80,6 +81,16 @@ class Session:
 
     def collect(self, exchange, job, **callbacks):
         self.exchange, self.job = exchange, job
+        try:
+            return self._collect(callbacks)
+        finally:
+            # The job holds the session: without this its input stays reserved
+            # until Python looks for cycles.
+            self.exchange = self.job = None
+            self.on_text = self.on_tool_delta = self.on_idle = None
+
+    def _collect(self, callbacks):
+        job = self.job
         self.on_text = callbacks.get("on_text")
         self.on_tool_delta = callbacks.get("on_tool_delta")
         self.on_idle = callbacks.get("on_idle")
@@ -95,10 +106,15 @@ class Session:
                 step, starts = self._next_step(), {}
             except _Ended:
                 return self._unfinished()
-            except APIError:
+            except OSError:
+                # The agent left.
+                raise
+            except Exception as error:
                 # No edit is lost with the step that failed.
                 if not self.draft or (reply := self._batch(None)) is None:
                     raise
+                if not isinstance(error, APIError):
+                    log_unexpected(error)
                 return reply
 
     def _run(self, step, starts):
@@ -187,6 +203,10 @@ class Session:
                 answers[call["id"]] = self._lookup(arguments)
                 continue
             edits = self.tools.read(name, arguments) if self.tools else None
+            if edits is not None and others:
+                # The agent runs its calls in order, and the batch goes first.
+                self.coding.count_unchecked("edit after another call")
+                edits = None
             if edits is None:
                 others.append(call)
                 continue
@@ -322,10 +342,14 @@ class Session:
         nothing."""
         written = None
         try:
-            changes = self.draft.settle()
-            if not changes:
+            files = self.draft.settle()
+            if not files:
                 return None
-            written = self.tools.calls(changes)
+            written = self.tools.calls(
+                [(file.name, file.before, file.after) for file in files],
+                everywhere={file.name: file.everywhere for file in files},
+                windows={file.name for file in files if file.windows},
+            )
         except (EditError, Unread):
             self.coding.count_unchecked("changed on disk")
         except Exception as error:
