@@ -182,6 +182,7 @@ class PackageTests(unittest.TestCase):
                 ("install", package.INSTALL_FILES),
                 ("server", package.SERVER_FILES),
                 ("server/dialects", package.DIALECT_FILES),
+                ("server/coding", package.CODING_FILES),
                 ("server/chat-assets", package.CHAT_ASSET_FILES),
                 ("build", (*package.ENGINE_FILES, *package.OPTIONAL_ENGINE_FILES)),
             ):
@@ -233,11 +234,15 @@ class PackageTests(unittest.TestCase):
                 )
             self.assertEqual(
                 {p.name for p in (stage / "server").iterdir()},
-                {*package.SERVER_FILES, "dialects", "chat-assets"},
+                {*package.SERVER_FILES, "dialects", "coding", "chat-assets"},
             )
             self.assertEqual(
                 {p.name for p in (stage / "server/dialects").iterdir()},
                 set(package.DIALECT_FILES),
+            )
+            self.assertEqual(
+                {p.name for p in (stage / "server/coding").iterdir()},
+                set(package.CODING_FILES),
             )
             self.assertEqual(
                 {p.name for p in (stage / "engine").iterdir()},

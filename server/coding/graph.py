@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import parse
+from .repository import RepositoryError, scan
 
 KINDS = ("definition", "references", "outline", "search")
 MAX_GRAPHS = 4
@@ -24,25 +25,6 @@ _MAX_NAMES = 60
 _WORKERS = 4
 # Fewer changed files than this parse here: a worker takes longer to start.
 _WORKER_FILES = 48
-
-
-class GraphError(Exception):
-    """Why a repository cannot be read, in words for the model."""
-
-
-def _tracked(repository):
-    """The repository's source files that git does not ignore."""
-    command = ["git", "-c", "core.fsmonitor=false", "-C", os.fspath(repository)]
-    command += ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    try:
-        done = subprocess.run(
-            command, capture_output=True, env=environment, timeout=20, check=True
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise GraphError("the repository's files could not be listed") from error
-    names = {os.fsdecode(name) for name in done.stdout.split(b"\0") if name}
-    return {name for name in names if parse.language_of(name) is not None}
 
 
 def _parse_in_worker(folder, names):
@@ -61,7 +43,7 @@ def _parse_in_worker(folder, names):
             except EOFError:
                 break
     if process.returncode:
-        raise GraphError("the repository's files could not be parsed")
+        raise RepositoryError("the repository's files could not be parsed")
 
 
 def _by_relevance(path):
@@ -119,7 +101,7 @@ class Graph:
         with self._lock:
             try:
                 self._refresh()
-            except GraphError as error:
+            except RepositoryError as error:
                 return f"No answer: {error}. Use your other tools."
             return getattr(self, f"_{kind}")(query, draft)
 
@@ -137,20 +119,14 @@ class Graph:
     # Keeping up with the disk.
 
     def _refresh(self):
-        names = _tracked(self.repository)
-        for name in self._files.keys() - names:
+        marks = scan(self.repository, parse.language_of)
+        for name in self._files.keys() - marks.keys():
             self._forget(name)
-        changed = []
-        for name in names:
-            try:
-                found = os.lstat(self.repository / name)
-                mark = (found.st_mtime_ns, found.st_size)
-            except OSError:
-                self._forget(name)
-                continue
-            known = self._files.get(name)
-            if known is None or known[0] != mark:
-                changed.append(name)
+        changed = [
+            name
+            for name, mark in marks.items()
+            if name not in self._files or self._files[name][0] != mark
+        ]
         for name, mark, defined, words in self._parsed(sorted(changed)):
             self._forget(name)
             if mark is not None:
@@ -329,6 +305,10 @@ class Graphs:
             while len(self._graphs) > MAX_GRAPHS:
                 self._graphs.popitem(last=False)
             return graph
+
+    def has(self, repository):
+        with self._lock:
+            return repository in self._graphs
 
     def stats(self):
         with self._lock:

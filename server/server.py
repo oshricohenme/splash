@@ -201,6 +201,15 @@ class Route:
     request_id_header: str | None = None
 
 
+# The paths of the coding address: those of /v1 that generate, and the model
+# list, stored answers and token counts that go with them.
+_CODING_PATH = re.compile(
+    r"/code(/v1/(?:chat/completions(?:/count_tokens)?|completions"
+    r"|(?:responses|messages|models)(?:/.*)?))",
+    re.DOTALL,
+)
+
+
 @dataclass(slots=True)
 class Collected:
     """A generation as FrontendHandler.collect gathered it."""
@@ -210,9 +219,9 @@ class Collected:
     tool_calls: list
     result: NativeResult
     # The output ended inside its reasoning.
-    reasoning_open: bool
+    reasoning_open: bool = False
     # The token limit or a stop sequence ended the output inside a call.
-    cut_in_call: bool
+    cut_in_call: bool = False
     # The id of that call where it had started streaming, which then ends
     # incomplete with the arguments it sent; None where the call was held,
     # and is not returned (a call that did not close is not one).
@@ -242,6 +251,8 @@ class Collected:
 class FrontendHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     methods = "GET, HEAD, POST, DELETE, OPTIONS"
+    # What a coding session gives its answer as.
+    collected = Collected
 
     def setup(self):
         self.response_started = False
@@ -354,13 +365,27 @@ class FrontendHandler(BaseHTTPRequestHandler):
 
     @property
     def app(self):
-        return self.server.app
+        return self.server.app if self._coding_route is None else self.server.coding
 
     @property
     def route(self):
         """The request's path as routing, authentication and error dialects
-        all read it; empty before a request line parses."""
+        all read it, the coding address's as /v1's; empty before a request
+        line parses."""
+        return self._coding_route or self._named_path
+
+    @property
+    def _named_path(self):
         return _normalize_path(getattr(self, "path", ""))
+
+    @property
+    def _coding_route(self):
+        """The /v1 path that a path of the coding address stands for; None for
+        any other path, and for a server without one (--code-root)."""
+        if self.server.coding is None:
+            return None
+        found = _CODING_PATH.fullmatch(self._named_path)
+        return None if found is None else found[1]
 
     @property
     def errors(self):
@@ -411,7 +436,8 @@ class FrontendHandler(BaseHTTPRequestHandler):
         self._send(status, data, "application/json", retry_after)
 
     def _log_api_error(self, code):
-        path = "".join(char if char.isprintable() else "?" for char in self.route)
+        path = self._named_path
+        path = "".join(char if char.isprintable() else "?" for char in path)
         # A request the engine took is named as the backend's lines name it,
         # so that the app joins them.
         job = self._submitted
@@ -721,7 +747,9 @@ class FrontendHandler(BaseHTTPRequestHandler):
         self._body_reservation.retain_for(job)
         self._body_reservation = None
         job.latency = RequestLatency(self.app.latencies, started_at)
-        self.submit(job)
+        # A coding session may have the answer without the model.
+        if job.coding is None or job.coding.ready is None:
+            self.submit(job)
         respond(job)
 
     def submit(self, job):
@@ -855,7 +883,14 @@ class FrontendHandler(BaseHTTPRequestHandler):
             validate_response_content(content, job.response_validator)
         return content, tool_calls, events
 
-    def collect(
+    def collect(self, job, **callbacks):
+        """Gather a generation until it is done (collect_step), or on the
+        coding address the several that make one answer."""
+        if job.coding is not None:
+            return job.coding.collect(self, job, **callbacks)
+        return self.collect_step(job, **callbacks)
+
+    def collect_step(
         self,
         job,
         *,
@@ -946,7 +981,7 @@ class FrontendHandler(BaseHTTPRequestHandler):
         )
 
     @staticmethod
-    def _report(job, subject, said):
+    def report(job, subject, said):
         """One line on what the output of `job` was, which names the request
         as the backend's lines do and never the model's text."""
         engine_id = job.engine_request_id
@@ -955,17 +990,17 @@ class FrontendHandler(BaseHTTPRequestHandler):
 
     def _report_rejected_calls(self, job, reasons):
         """Count the calls the output wrote that were not returned as calls,
-        and say so in one line (_report)."""
+        and say so in one line (report)."""
         self.app.rejected_calls.add(reasons)
-        self._report(job, "Tool calls", rejected_calls_line(reasons))
+        self.report(job, "Tool calls", rejected_calls_line(reasons))
 
     def _report_unenforced(self, job, unenforced):
         """Count the schema keywords a best-effort answer was generated
-        without, and name them in one line (_report): the keywords only,
+        without, and name them in one line (report): the keywords only,
         never where the client's schema holds them."""
         keywords = [keyword for keyword, _ in unenforced]
         self.app.unenforced_keywords.add(keywords)
-        self._report(
+        self.report(
             job, "Schema keywords not enforced", ", ".join(dict.fromkeys(keywords))
         )
 
@@ -1195,9 +1230,13 @@ class FrontendServer(HTTPServer):
         )
         super().__init__(address, FrontendHandler, bind_and_activate)
         self.app = app
+        # The app of /code/v1 (coding.service.CodingFrontend); None without it.
+        self.coding = None
 
     def status(self):
         status = self.app.status()
+        if self.coding is not None:
+            status["coding"] = self.coding.status()
         status["instance"] = {
             "id": self.instance_id,
             "pid": os.getpid(),
@@ -1679,6 +1718,17 @@ def main():
             strict_thinking=args.strict_thinking,
         )
         server.app = app
+        if args.code_root:
+            # Its parsers load only for a server that has the coding address.
+            from .coding.service import CodingFrontend
+
+            server.coding = CodingFrontend(
+                app,
+                args.code_root,
+                graph=args.code_graph,
+                repair=args.code_repair,
+                check=args.code_check,
+            )
         server.server_activate()
         # The app takes the server for ready from its record alone: one that
         # cannot say so has not started (serve_record).
@@ -1756,6 +1806,8 @@ def main():
                 server.socket.close()
             if backend is not None:
                 print_status("Stopping · releasing engine resources")
+                if server is not None and server.coding is not None:
+                    server.coding.close()
                 backend.close()
             elif runtime is not None:
                 # A start that failed while the engine loaded stops it.

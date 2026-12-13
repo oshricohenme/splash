@@ -32,7 +32,7 @@
 
 ### Task 1: The address and its options
 
-**Files:** Create `server/coding/__init__.py`, `server/coding/service.py`. Modify `server/serve_options.py`, `server/server.py`, `server/backend.py` (one Job field), `dev/tools/package.py`. Test `dev/tests/server/test_coding_endpoint.py`.
+**Files:** Create `server/coding/__init__.py`, `server/coding/service.py`. Modify `server/serve_options.py`, `server/server.py`, `server/backend.py` (one Job field), `dev/tools/package.py`. Test `dev/tests/server/test_coding_session.py`.
 
 **Produces:** `CodingService(roots, graph=False, repair=False, check=False)` with `.frontend(app) -> CodingFrontend`, `.status() -> dict`, `.close()`; `CODING_ROUTES`, the `/v1` paths mirrored; `Job.coding`.
 
@@ -59,7 +59,7 @@
 
 ### Task 4: Sessions, draft and store
 
-**Files:** Create `server/coding/session.py`, `server/coding/store.py`. Modify `server/server.py` (`collect`, `submit`). Test `dev/tests/server/test_coding_session.py`.
+**Files:** Create `server/coding/session.py`, `server/coding/memory.py`. Modify `server/server.py` (`collect`, `submit`). Test `dev/tests/server/test_coding_session.py`.
 
 **Consumes:** Tasks 1 to 3. **Produces:** `Session.collect(exchange, job, **callbacks) -> Collected`; `Store(64 MB)`.
 

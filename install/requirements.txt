@@ -38,5 +38,9 @@ socksio==1.0.0
 tokenizers==0.22.2
 tqdm==4.70.0
 transformers==5.15.1
+tree-sitter==0.27.0
+tree-sitter-go==0.25.0
+tree-sitter-python==0.25.0
+tree-sitter-typescript==0.23.2
 typer==0.27.1
 typing_extensions==4.16.0

@@ -62,8 +62,8 @@ the GPU.
    tool calls in one place, `collect()` in `server/server.py`, for all three API
    formats. A loop around it covers every agent, and it has the conversation and
    the files at hand.
-2. **Inside the C++ engine.** No measurable gain: a lookup takes microseconds, and
-   the engine works on tokens, not files or tool calls. Its request and scheduling
+2. **Inside the C++ engine.** No measurable gain: a lookup spends its time
+   comparing file times, and the engine works on tokens, not files or tool calls. Its request and scheduling
    part is also exactly at the 36,384-line limit that Splash's source checks
    enforce, and it changes a lot between releases.
 3. **A separate proxy in front.** Easiest to keep in step with Splash, but it is
@@ -74,8 +74,8 @@ For the graph:
 | | In the server, with tree-sitter (chosen) | graft, bundled |
 |---|---|---|
 | Index 5,168 files (1.3 million lines) | 3.0 s with 4 workers, 8.8 s with 1 | 25 to 28 s |
-| One lookup | about 5 microseconds | 0.4 to 7 s |
-| Memory | about 120 MB in total | 300 to 730 MB |
+| One lookup | about 0.13 s, nearly all of it comparing file times | 0.4 to 7 s |
+| Memory | about 190 MB in total | 300 to 730 MB |
 | Runs | in the server's process | as a separate Node program |
 
 Measured on 13 December 2026 on an M5 Max that was also serving other work.
@@ -142,10 +142,12 @@ If a file changed on disk since the draft read it, the model's edits are applied
 again to the new text. Where one no longer fits, the model's own calls are sent.
 The same happens if the agent's tools can't express a change.
 
-When the model called another tool, such as one that runs tests, the edits go
-first and alone. Once the agent reports them, the server sends the waiting call
-without running the model, or, if an edit failed, lets the model continue with
-that result.
+When the model called another tool, such as one that runs tests, or ended with a
+message, the edits go first and alone. Once the agent reports them and the files
+hold the draft, the server sends the waiting call or message without running the
+model. If an edit failed, or the user wrote something new, the model continues
+with that instead. So a closing message that follows edits arrives whole, not
+streamed.
 
 Without `--code-repair` and `--code-check` there is no draft, and edits go to the
 agent as the model wrote them.
@@ -189,8 +191,8 @@ each file in worker processes, so answers don't stall. Files that git ignores an
 files over 1 MB are left out.
 
 It is built when a repository is first seen. Before each lookup the server
-compares file times and parses only what changed: about 1 ms for a typical file,
-61 ms for the largest. It keeps the four most recently used repositories.
+compares file times, about 0.13 s for 5,187 files, and parses only what changed:
+about 1 ms for a typical file, 61 ms for the largest. It keeps the four most recently used repositories.
 
 `code_lookup` takes a `kind` and a `query`:
 
@@ -250,6 +252,24 @@ Splash starts them itself and talks to them directly through pipes.
   None starts while macOS reports memory pressure, and all stop when it is
   critical.
 - They get no network access for packages (`GOPROXY=off`, `GOTOOLCHAIN=local`).
+- Pyrefly judges each file against the others on disk, not against their drafts,
+  so a draft that changes several Python files passes unchecked.
+
+Measured on 13 December 2026 on an M5 Max, on a repository of 5,187 files (1.3
+million lines of Go, with a TypeScript app), with an error planted at the end of
+a file:
+
+| | Ready after | One check | Most memory |
+|---|---|---|---|
+| gopls 0.25.0, first time | 65 s | 0.1 to 0.9 s | 1.7 GB getting ready, 1.8 GB after |
+| TypeScript 7.0.2 | 0.6 s | 0.1 to 0.2 s | 0.4 GB |
+| Pyrefly 1.5.3 (small files only) | 0.9 s | up to 0.2 s | 0.06 GB |
+
+Two Go files of about 600 KB took longer than 3 seconds, so edits to them pass
+unchecked. With its own settings gopls took up to 3.8 GB. Splash limits it through
+Go's memory settings, has it read the project one package at a time on two cores,
+and starts it anew when it grows past the limit; what it learned stays in its disk
+cache (about 150 MB).
 
 If repair is off, an edit whose old text doesn't match passes unchecked.
 

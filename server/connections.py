@@ -536,6 +536,8 @@ class RequestBodyReservation:
             policy.schemas if policy else None,
             policy.namespaces if policy else None,
             job.stop_sequences,
+            # A coding session continues the conversation in further jobs.
+            job.coding.body["messages"] if job.coding is not None else None,
         )
         retained = [value for value in retained if value]
         size = json_codec.encoded_size(retained) if retained else 0

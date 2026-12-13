@@ -3,12 +3,40 @@
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 # Where a path mentioned in prose, a quote or JSON ends.
 _PATH_END = re.compile(r"[\s\"'`<>|*?,;:(){}\[\]\\]")
 # The mentions of a root one text is searched for, the latest first.
 _MENTIONS = 32
+
+
+class RepositoryError(Exception):
+    """Why a repository cannot be read, in words for the model."""
+
+
+def scan(repository, wanted):
+    """The files of a repository that git does not ignore and whose name
+    `wanted` takes, each with a mark that changes when it does."""
+    command = ["git", "-c", "core.fsmonitor=false", "-C", os.fspath(repository)]
+    command += ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        done = subprocess.run(
+            command, capture_output=True, env=environment, timeout=20, check=True
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RepositoryError("the repository's files could not be listed") from error
+    marks = {}
+    for name in {os.fsdecode(name) for name in done.stdout.split(b"\0") if name}:
+        if wanted(name):
+            try:
+                found = os.lstat(os.path.join(repository, name))
+            except OSError:
+                continue
+            marks[name] = found.st_mtime_ns, found.st_size
+    return marks
 
 
 def _texts(message):
